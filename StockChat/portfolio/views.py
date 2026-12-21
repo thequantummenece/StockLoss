@@ -1,5 +1,6 @@
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.db import IntegrityError, transaction
 from django.db.models import F, Sum
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
@@ -27,14 +28,27 @@ def portfolio_view(request):
             if updated:
                 messages.success(request, f"{ticker} updated — added {quantity} more shares.")
             else:
-                Portfolio.objects.create(
-                    user=request.user,
-                    ticker=ticker,
-                    stock_name=stock_name,
-                    quantity=quantity,
-                    invested=invested,
-                )
-                messages.success(request, f"{ticker} added to your portfolio!")
+                try:
+                    # Savepoint, so a failed insert doesn't break the outer transaction.
+                    with transaction.atomic():
+                        Portfolio.objects.create(
+                            user=request.user,
+                            ticker=ticker,
+                            stock_name=stock_name,
+                            quantity=quantity,
+                            invested=invested,
+                        )
+                    messages.success(request, f"{ticker} added to your portfolio!")
+                except IntegrityError:
+                    # Another request created this row after our update found nothing.
+                    # The unique_user_ticker constraint stopped a duplicate, so add to it instead.
+                    Portfolio.objects.filter(
+                        user=request.user, ticker=ticker
+                    ).update(
+                        quantity=F("quantity") + quantity,
+                        invested=F("invested") + invested,
+                    )
+                    messages.success(request, f"{ticker} updated — added {quantity} more shares.")
         else:
             messages.warning(request, "Please enter valid data for all fields.")
 
